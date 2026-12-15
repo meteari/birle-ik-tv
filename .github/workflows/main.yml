@@ -11,32 +11,356 @@ jobs:
       - name: Dosyalari Al
         uses: actions/checkout@v4
 
-      - name: Java 17 Kur
+      - name: Java 17 Hazirla
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Android SDK Kur
-        uses: android-actions/setup-android@v3
-
-      - name: Gradle 8.7 Kur
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
-      - name: ZIP Ac ve APK Derle
+      - name: Android TV APK Uret ve Imzala
         run: |
+          set -e
           for z in *.zip; do
-            [ -f "$z" ] && unzip -q -o "$z"
+            if [ -f "$z" ]; then
+              unzip -q -o "$z"
+            fi
           done
-          if [ -f "BirlesikTV_Android_APK_Projesi/settings.gradle.kts" ]; then
-            cd BirlesikTV_Android_APK_Projesi
-          fi
-          gradle assembleDebug --no-daemon
 
-      - name: APK Dosyasini Indirmeye Hazirla
+          HTML_SRC=$(find . -name "index.html" | head -n 1)
+          if [ -z "$HTML_SRC" ]; then
+            echo "HATA: ZIP dosyasi depoda bulunamadi! Lutfen Code sekmesinden Birlesik_TV_Rehberi_Android_APK_Projesi.zip dosyasini yukleyip Commit changes butonuna basin."
+            exit 1
+          fi
+
+          BANNER_SRC=$(find . -name "tv_banner.png" | head -n 1)
+          ICON_SRC=$(find . -name "ic_launcher.png" | head -n 1)
+
+          ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BT_DIR=$(ls -d "$ANDROID_SDK"/build-tools/* | sort -V | tail -n 1)
+          ANDROID_JAR=$(ls "$ANDROID_SDK"/platforms/android-*/android.jar | sort -V | tail -n 1)
+
+          WORK="/tmp/btv_apk"
+          rm -rf "$WORK"
+          mkdir -p "$WORK/src/tr/birlesiktv/hub" \
+                   "$WORK/res/values" \
+                   "$WORK/res/drawable-xhdpi" \
+                   "$WORK/res/mipmap-xhdpi" \
+                   "$WORK/res/mipmap-xxxhdpi" \
+                   "$WORK/assets" \
+                   "$WORK/gen" \
+                   "$WORK/classes" \
+                   "$WORK/dex" \
+                   "$WORK/out"
+
+          cp "$HTML_SRC" "$WORK/assets/index.html"
+          python3 - "$WORK/assets/index.html" << 'PY'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8").read()
+          s = s.replace("deviceMode: loadSavedJson('btv_device_mode', 'MOBILE'),", "deviceMode: loadSavedJson('btv_device_mode', 'TV'),")
+          if "window.onAndroidTvKey" not in s:
+              hook = """
+              const PLATFORM_ORDER = ['ALL', 'TOD', 'TIVIBU', 'TVPLUS', 'SSPORT', 'HBOMAX', 'FTA'];
+              function stepPlatformTab(delta) {
+                const idx = PLATFORM_ORDER.indexOf(state.selectedPlatform);
+                const nextIdx = idx === -1 ? 0 : (idx + delta + PLATFORM_ORDER.length) % PLATFORM_ORDER.length;
+                state.selectedPlatform = PLATFORM_ORDER[nextIdx];
+                renderAll();
+                const list = getFilteredChannels();
+                if (list.length > 0 && !list.some(c => c.id === state.activeChannelId)) {
+                  selectChannel(list[0].id, false);
+                }
+              }
+              window.onAndroidTvKey = function(action) {
+                if (action === 'UP' || action === 'CH_UP') { stepChannel(-1); return true; }
+                if (action === 'DOWN' || action === 'CH_DOWN') { stepChannel(1); return true; }
+                if (action === 'LEFT') { stepPlatformTab(-1); return true; }
+                if (action === 'RIGHT') { stepPlatformTab(1); return true; }
+                if (action === 'CENTER') { const ch = getActiveChannel(); if (ch) launchPlatformForChannel(ch); return true; }
+                if (action === 'FAV') { const ch = getActiveChannel(); if (ch) toggleFavorite(ch.id); return true; }
+                if (action.indexOf('DIGIT_') === 0) {
+                  const d = action.replace('DIGIT_', '');
+                  document.dispatchEvent(new KeyboardEvent('keydown', { key: d }));
+                  return true;
+                }
+                return false;
+              };
+              """
+              s = s.replace("// Olay Dinleyicileri (Event Listeners)", hook + "\n// Olay Dinleyicileri (Event Listeners)")
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+
+          cp "$BANNER_SRC" "$WORK/res/drawable-xhdpi/tv_banner.png"
+          cp "$ICON_SRC" "$WORK/res/mipmap-xhdpi/ic_launcher.png"
+          cp "$ICON_SRC" "$WORK/res/mipmap-xxxhdpi/ic_launcher.png"
+
+          cat << 'EOF' > "$WORK/res/values/strings.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Birleşik TV Rehberi</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > "$WORK/AndroidManifest.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="tr.birlesiktv.hub"
+              android:versionCode="2"
+              android:versionName="1.1.0">
+              <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-feature android:name="android.software.leanback" android:required="false" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+              <queries>
+                  <package android:name="com.beonetv.tod" />
+                  <package android:name="com.digiturk.tod.mobil" />
+                  <package android:name="com.digiturk.iq.mobil" />
+                  <package android:name="com.todtv.tod" />
+                  <package android:name="com.ttnet.tivibutv" />
+                  <package android:name="com.ttnet.tivibucep" />
+                  <package android:name="com.turkcell.ott" />
+                  <package android:name="com.ssportplus.dice" />
+                  <package android:name="com.wbd.stream" />
+                  <package android:name="com.wbd.hbomax" />
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+              <application
+                  android:allowBackup="true"
+                  android:banner="@drawable/tv_banner"
+                  android:hardwareAccelerated="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+                  android:usesCleartextTraffic="true">
+                  <activity
+                      android:name="tr.birlesiktv.hub.MainActivity"
+                      android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode"
+                      android:exported="true"
+                      android:launchMode="singleTask">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > "$WORK/src/tr/birlesiktv/hub/MainActivity.java"
+          package tr.birlesiktv.hub;
+
+          import android.annotation.SuppressLint;
+          import android.app.Activity;
+          import android.app.UiModeManager;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.content.res.Configuration;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.KeyEvent;
+          import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.PermissionRequest;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Toast;
+          import java.util.List;
+
+          public class MainActivity extends Activity {
+              private WebView webView;
+
+              @SuppressLint("SetJavaScriptEnabled")
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  webView = new WebView(this);
+                  webView.setBackgroundColor(Color.parseColor("#090D16"));
+                  webView.setFocusable(true);
+                  webView.setFocusableInTouchMode(true);
+                  setContentView(webView);
+
+                  WebSettings s = webView.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+                  s.setAllowFileAccess(true);
+                  s.setLoadWithOverviewMode(true);
+                  s.setUseWideViewPort(true);
+
+                  webView.addJavascriptInterface(new AndroidBridge(this), "AndroidBridge");
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(final PermissionRequest request) {
+                          if (request == null) return;
+                          String[] res = request.getResources();
+                          if (res != null) {
+                              for (String r : res) {
+                                  if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID.equals(r)) {
+                                      request.grant(new String[]{PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID});
+                                      return;
+                                  }
+                              }
+                          }
+                          request.deny();
+                      }
+                  });
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                          if (req == null || req.getUrl() == null) return false;
+                          String url = req.getUrl().toString();
+                          if (url.startsWith("intent://")) {
+                              try {
+                                  Intent i = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+                                  if (i.resolveActivity(getPackageManager()) != null) startActivity(i);
+                              } catch (Exception ignored) {}
+                              return true;
+                          }
+                          return false;
+                      }
+                  });
+                  webView.loadUrl("file:///android_asset/index.html");
+                  webView.requestFocus();
+              }
+
+              private boolean isTv() {
+                  UiModeManager um = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
+                  return um != null && um.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
+              }
+
+              @Override
+              public boolean dispatchKeyEvent(KeyEvent event) {
+                  if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                      int c = event.getKeyCode();
+                      String m = null;
+                      if (c == KeyEvent.KEYCODE_DPAD_UP) m = "UP";
+                      else if (c == KeyEvent.KEYCODE_DPAD_DOWN) m = "DOWN";
+                      else if (c == KeyEvent.KEYCODE_CHANNEL_UP) m = "CH_UP";
+                      else if (c == KeyEvent.KEYCODE_CHANNEL_DOWN) m = "CH_DOWN";
+                      else if (c == KeyEvent.KEYCODE_DPAD_LEFT) m = "LEFT";
+                      else if (c == KeyEvent.KEYCODE_DPAD_RIGHT) m = "RIGHT";
+                      else if (c == KeyEvent.KEYCODE_DPAD_CENTER || c == KeyEvent.KEYCODE_ENTER) m = "CENTER";
+                      else if (c == KeyEvent.KEYCODE_PROG_YELLOW || c == KeyEvent.KEYCODE_BOOKMARK) m = "FAV";
+                      else if (c >= KeyEvent.KEYCODE_0 && c <= KeyEvent.KEYCODE_9) m = "DIGIT_" + (c - KeyEvent.KEYCODE_0);
+                      if (m != null && webView != null) {
+                          webView.evaluateJavascript("(window.onAndroidTvKey ? window.onAndroidTvKey('" + m + "') : false)", null);
+                          return true;
+                      }
+                  }
+                  return super.dispatchKeyEvent(event);
+              }
+
+              public class AndroidBridge {
+                  private final Context ctx;
+                  public AndroidBridge(Context c) { this.ctx = c; }
+
+                  @JavascriptInterface
+                  public boolean isAppInstalled(String csv) {
+                      if (csv == null) return false;
+                      for (String raw : csv.split(",")) {
+                          String p = raw.trim();
+                          if (!p.isEmpty() && findIntent(p, true) != null) return true;
+                      }
+                      return false;
+                  }
+
+                  @JavascriptInterface
+                  public void launchPlatformApp(String csv, String webUrl, String mode) {
+                      boolean tv = "TV".equalsIgnoreCase(mode) || isTv();
+                      if (csv != null) {
+                          String[] parts = csv.split(",");
+                          for (String raw : parts) {
+                              String p = raw.trim();
+                              if (p.isEmpty()) continue;
+                              Intent launch = findIntent(p, tv);
+                              if (launch != null) {
+                                  launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                  ctx.startActivity(launch);
+                                  return;
+                              }
+                          }
+                          String first = parts.length > 0 ? parts[0].trim() : "";
+                          if (!first.isEmpty()) {
+                              try {
+                                  Intent st = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + first));
+                                  st.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                  if (st.resolveActivity(ctx.getPackageManager()) != null) {
+                                      ctx.startActivity(st);
+                                      return;
+                                  }
+                              } catch (Exception ignored) {}
+                          }
+                      }
+                      if (webUrl != null && !webUrl.isEmpty()) {
+                          try {
+                              Intent wi = new Intent(Intent.ACTION_VIEW, Uri.parse(webUrl));
+                              wi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                              ctx.startActivity(wi);
+                          } catch (Exception ignored) {}
+                      }
+                  }
+
+                  private Intent findIntent(String pkg, boolean tv) {
+                      PackageManager pm = ctx.getPackageManager();
+                      Intent i = tv ? pm.getLeanbackLaunchIntentForPackage(pkg) : pm.getLaunchIntentForPackage(pkg);
+                      if (i == null) i = tv ? pm.getLaunchIntentForPackage(pkg) : pm.getLeanbackLaunchIntentForPackage(pkg);
+                      if (i != null) return i;
+                      String[] cats = new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER};
+                      for (String cat : cats) {
+                          Intent q = new Intent(Intent.ACTION_MAIN);
+                          q.addCategory(cat);
+                          q.setPackage(pkg);
+                          List<ResolveInfo> list = pm.queryIntentActivities(q, 0);
+                          if (list != null && !list.isEmpty()) {
+                              ResolveInfo ri = list.get(0);
+                              Intent ex = new Intent(Intent.ACTION_MAIN);
+                              ex.addCategory(cat);
+                              ex.setComponent(new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name));
+                              return ex;
+                          }
+                      }
+                      return null;
+                  }
+              }
+          }
+          EOF
+
+          # Xml basindaki bosluklari temizle
+          sed -i 's/^[[:space:]]*<?xml/<?xml/' "$WORK/res/values/strings.xml" "$WORK/AndroidManifest.xml"
+
+          "$BT_DIR/aapt2" compile --dir "$WORK/res" -o "$WORK/res.zip"
+          "$BT_DIR/aapt2" link -I "$ANDROID_JAR" --manifest "$WORK/AndroidManifest.xml" -A "$WORK/assets" --java "$WORK/gen" -o "$WORK/unaligned.apk" "$WORK/res.zip"
+          javac --release 11 -cp "$ANDROID_JAR" -d "$WORK/classes" $(find "$WORK/gen" "$WORK/src" -name "*.java")
+          java -cp "$BT_DIR/lib/d8.jar" com.android.tools.r8.D8 --min-api 23 --lib "$ANDROID_JAR" --output "$WORK/dex" $(find "$WORK/classes" -name "*.class")
+          (cd "$WORK/dex" && zip -q "$WORK/unaligned.apk" classes.dex)
+          "$BT_DIR/zipalign" -f -p 4 "$WORK/unaligned.apk" "$WORK/aligned.apk"
+          keytool -genkeypair -keystore "$WORK/ks.jks" -storepass birlesik2026 -keypass birlesik2026 -alias tvkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=BirlesikTV, C=TR"
+          java -jar "$BT_DIR/lib/apksigner.jar" sign --ks "$WORK/ks.jks" --ks-pass pass:birlesik2026 --key-pass pass:birlesik2026 --ks-key-alias tvkey --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$WORK/out/Birlesik_TV_Rehberi_AndroidTV.apk" "$WORK/aligned.apk"
+
+      - name: Imzali APK Dosyasini Yukle
         uses: actions/upload-artifact@v4
         with:
           name: BirlesikTV-AndroidTV-APK
-          path: "**/app/build/outputs/apk/debug/app-debug.apk"
+          path: /tmp/btv_apk/out/Birlesik_TV_Rehberi_AndroidTV.apk
