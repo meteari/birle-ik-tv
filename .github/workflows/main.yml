@@ -1,0 +1,42 @@
+name: Android TV APK Derle
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dosyalari Al
+        uses: actions/checkout@v4
+
+      - name: Java 17 Kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Android SDK Kur
+        uses: android-actions/setup-android@v3
+
+      - name: Gradle 8.7 Kur
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: ZIP Ac ve APK Derle
+        run: |
+          for z in *.zip; do
+            [ -f "$z" ] && unzip -q -o "$z"
+          done
+          if [ -f "BirlesikTV_Android_APK_Projesi/settings.gradle.kts" ]; then
+            cd BirlesikTV_Android_APK_Projesi
+          fi
+          gradle assembleDebug --no-daemon
+
+      - name: APK Dosyasini Indirmeye Hazirla
+        uses: actions/upload-artifact@v4
+        with:
+          name: BirlesikTV-AndroidTV-APK
+          path: "**/app/build/outputs/apk/debug/app-debug.apk"
